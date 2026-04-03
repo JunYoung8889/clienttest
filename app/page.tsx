@@ -5,6 +5,7 @@ import { McpChatDebugPanel } from "@/components/McpChatDebugPanel";
 import { McpToolCallCards } from "@/components/McpToolCallCards";
 import { useMcpConnection } from "@/components/McpConnectionProvider";
 import { LocalStorageUsage } from "@/components/LocalStorageUsage";
+import { useSupabase } from "@/components/SupabaseProvider";
 import { chatMessagesToApiPayload } from "@/lib/chat-api-messages";
 import { formatUserFacingError } from "@/lib/client-errors";
 import type { McpApprovalCallPayload } from "@/lib/chat-mcp-types";
@@ -16,20 +17,22 @@ import {
   createInitialStore,
   deleteSession,
   getActiveSession,
-  loadChatStore,
+  loadChatStoreFromLocalStorage,
+  saveChatStoreToLocalStorage,
   type ChatMessage,
   type ChatStore,
   type McpToolCallRecord,
-  saveChatStore,
   selectSession,
   setActiveMessages,
   setSessionTitle,
   sortedSessions,
 } from "@/lib/chat-storage";
+import { loadChatStoreWithMigration, persistChatStore } from "@/lib/chat-supabase-repository";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export default function Home() {
+  const { supabase, storageMode, authReady, authWarning } = useSupabase();
   const { snapshot: mcpSnapshot, loading: mcpSnapshotLoading } = useMcpConnection();
   const mcpConnectedCount = useMemo(() => {
     if (!mcpSnapshot?.sessions) return 0;
@@ -75,14 +78,48 @@ export default function Home() {
   );
 
   useEffect(() => {
-    setStore(loadChatStore());
-    setHydrated(true);
-  }, []);
+    if (!authReady) return;
+    if (storageMode === "local") {
+      setStore(loadChatStoreFromLocalStorage());
+      setHydrated(true);
+      return;
+    }
+    if (!supabase) {
+      setHydrated(true);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const s = await loadChatStoreWithMigration(supabase);
+        if (!cancelled) setStore(s);
+      } catch (e) {
+        if (!cancelled) {
+          setError(e instanceof Error ? e.message : "채팅 데이터를 불러오지 못했습니다.");
+        }
+      } finally {
+        if (!cancelled) setHydrated(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, storageMode, supabase]);
 
   useEffect(() => {
-    if (!hydrated) return;
-    saveChatStore(store);
-  }, [store, hydrated]);
+    if (!hydrated || !authReady) return;
+    if (storageMode === "local") {
+      const t = setTimeout(() => saveChatStoreToLocalStorage(store), 480);
+      return () => clearTimeout(t);
+    }
+    if (!supabase) return;
+    const t = setTimeout(() => {
+      void persistChatStore(supabase, store).catch(() => {
+        /* 네트워크·RLS 오류는 조용히 무시 */
+      });
+    }, 480);
+    return () => clearTimeout(t);
+  }, [store, hydrated, authReady, storageMode, supabase]);
 
   useEffect(() => {
     const el = listRef.current;
@@ -491,8 +528,24 @@ export default function Home() {
 
   const sessionList = useMemo(() => sortedSessions(store), [store]);
 
+  if (!authReady || !hydrated) {
+    return (
+      <div className="flex min-h-[100dvh] flex-col items-center justify-center bg-zinc-50 p-6 dark:bg-zinc-950">
+        <p className="text-sm text-zinc-500">Supabase에 연결하는 중…</p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-[100dvh] flex-col bg-zinc-50 font-sans text-zinc-900 md:h-[100dvh] md:max-h-[100dvh] md:min-h-0 md:flex-row md:overflow-hidden dark:bg-zinc-950 dark:text-zinc-100">
+      {authWarning ? (
+        <div
+          className="shrink-0 border-b border-amber-300/90 bg-amber-50 px-4 py-2.5 text-xs leading-relaxed text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100"
+          role="status"
+        >
+          {authWarning}
+        </div>
+      ) : null}
       <aside className="flex max-h-[min(42vh,20rem)] min-h-0 shrink-0 flex-col overflow-hidden border-b border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900 md:h-full md:max-h-none md:w-60 md:border-b-0 md:border-r">
         <div className="shrink-0 flex flex-wrap items-center gap-2 border-b border-zinc-100 p-2 dark:border-zinc-800">
           <button
@@ -554,7 +607,10 @@ export default function Home() {
             );
           })}
         </ul>
-        <LocalStorageUsage revision={store} />
+        <LocalStorageUsage
+          revision={store}
+          syncTarget={storageMode === "supabase" ? "supabase" : "local"}
+        />
         <McpChatDebugPanel
           messages={messages}
           snapshot={mcpSnapshot}
@@ -568,7 +624,10 @@ export default function Home() {
             <div>
               <h1 className="text-lg font-semibold tracking-tight">Gemini 채팅</h1>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                gemini-2.5-flash-lite · 대화는 브라우저에만 저장됩니다
+                gemini-2.5-flash-lite ·{" "}
+                {storageMode === "supabase"
+                  ? "대화는 Supabase에 동기화됩니다"
+                  : "대화는 이 브라우저에만 저장됩니다"}
               </p>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -605,9 +664,7 @@ export default function Home() {
           className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-5 sm:px-6"
           aria-live="polite"
         >
-          {!hydrated ? (
-            <p className="text-sm text-zinc-500">불러오는 중…</p>
-          ) : messages.length === 0 ? (
+          {messages.length === 0 ? (
             <p className="text-sm text-zinc-500">메시지를 입력하고 전송해 보세요.</p>
           ) : (
             messages.map((m, i) => {

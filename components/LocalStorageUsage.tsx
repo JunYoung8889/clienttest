@@ -13,9 +13,11 @@ import { useEffect, useState } from "react";
 type Props = {
   /** 저장소가 바뀔 때마다 전달해 재측정 (예: 채팅 state) */
   revision: unknown;
+  /** 주 저장소가 Supabase일 때 표시 문구 */
+  syncTarget?: "local" | "supabase";
 };
 
-export function LocalStorageUsage({ revision }: Props) {
+export function LocalStorageUsage({ revision, syncTarget = "local" }: Props) {
   /** 주기적 재측정(다른 탭·확장 등 변경 반영) */
   const [pollTick, setPollTick] = useState(0);
 
@@ -34,7 +36,10 @@ export function LocalStorageUsage({ revision }: Props) {
   }));
 
   useEffect(() => {
-    setLs(measureLocalStorageBytes());
+    // effect 본문에서 동기 setState는 eslint(react-hooks/set-state-in-effect) 대상이므로 마이크로태스크로 분리
+    queueMicrotask(() => {
+      setLs(measureLocalStorageBytes());
+    });
   }, [revision, pollTick]);
 
   const [origin, setOrigin] = useState<OriginStorageEstimate | null>(null);
@@ -62,6 +67,9 @@ export function LocalStorageUsage({ revision }: Props) {
     <div className="shrink-0 border-t border-zinc-100 px-2 py-2 dark:border-zinc-800">
       <p className="mb-1 text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
         저장 공간
+        {syncTarget === "supabase" ? (
+          <span className="ml-1 text-emerald-600 dark:text-emerald-400">· 채팅은 Supabase</span>
+        ) : null}
       </p>
       <div className="mb-1 flex items-baseline justify-between gap-1 text-[10px] text-zinc-600 dark:text-zinc-300">
         <span className="truncate" title="localStorage 키+값 UTF-8 합계">

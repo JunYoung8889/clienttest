@@ -1,18 +1,23 @@
 "use client";
 
 import { useMcpConnection } from "@/components/McpConnectionProvider";
+import { useSupabase } from "@/components/SupabaseProvider";
 import type { McpSessionSnapshot } from "@/lib/mcp-api-types";
+import {
+  loadMcpServerStoreWithMigration,
+  persistMcpServerStore,
+} from "@/lib/mcp-server-supabase-repository";
 import {
   addServer,
   createDefaultServer,
   deleteServer,
   exportMcpServerStoreJson,
   importMcpServerStoreJson,
-  loadMcpServerStore,
+  loadMcpServerStoreFromLocalStorage,
+  saveMcpServerStoreToLocalStorage,
   type McpServer,
   type McpServerStore,
   type McpTransport,
-  saveMcpServerStore,
   toStdio,
   toStreamableHttp,
   updateServer,
@@ -134,6 +139,7 @@ function resourceUri(r: unknown): string {
 }
 
 export default function McpServersPage() {
+  const { supabase, storageMode, authReady, authWarning } = useSupabase();
   const { snapshot, refresh } = useMcpConnection();
   const [store, setStore] = useState<McpServerStore>(() => ({
     version: 1,
@@ -155,14 +161,46 @@ export default function McpServersPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    setStore(loadMcpServerStore());
-    setHydrated(true);
-  }, []);
+    if (!authReady) return;
+    if (storageMode === "local") {
+      setStore(loadMcpServerStoreFromLocalStorage());
+      setHydrated(true);
+      return;
+    }
+    if (!supabase) {
+      setHydrated(true);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const s = await loadMcpServerStoreWithMigration(supabase);
+        if (!cancelled) setStore(s);
+      } catch {
+        /* 조용히 초기값 유지 */
+      } finally {
+        if (!cancelled) setHydrated(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, storageMode, supabase]);
 
   useEffect(() => {
-    if (!hydrated) return;
-    saveMcpServerStore(store);
-  }, [store, hydrated]);
+    if (!hydrated || !authReady) return;
+    if (storageMode === "local") {
+      const t = setTimeout(() => saveMcpServerStoreToLocalStorage(store), 480);
+      return () => clearTimeout(t);
+    }
+    if (!supabase) return;
+    const t = setTimeout(() => {
+      void persistMcpServerStore(supabase, store).catch(() => {
+        /* 무시 */
+      });
+    }, 480);
+    return () => clearTimeout(t);
+  }, [store, hydrated, authReady, storageMode, supabase]);
 
   const editing = useMemo(
     () => store.servers.find((s) => s.id === editingId) ?? null,
@@ -209,11 +247,23 @@ export default function McpServersPage() {
     setStore((s) => updateServer(s, next));
   }, []);
 
-  /** 편집 내용을 브라우저 localStorage에 명시적으로 기록 */
+  /** 저장소에 즉시 반영 */
   const handleSaveSettings = useCallback(() => {
-    saveMcpServerStore(store);
-    setActionMsg("설정을 저장했습니다.");
-  }, [store]);
+    if (storageMode === "local") {
+      saveMcpServerStoreToLocalStorage(store);
+      setActionMsg("설정을 저장했습니다.");
+      return;
+    }
+    if (!supabase) return;
+    void (async () => {
+      try {
+        await persistMcpServerStore(supabase, store);
+        setActionMsg("설정을 저장했습니다.");
+      } catch (e) {
+        setActionMsg(e instanceof Error ? e.message : "저장 실패");
+      }
+    })();
+  }, [store, supabase, storageMode]);
 
   const handleAdd = useCallback(() => {
     const s = createDefaultServer();
@@ -464,22 +514,32 @@ export default function McpServersPage() {
   const transportLabel = (t: McpTransport) =>
     t === "streamable-http" ? "Streamable HTTP" : "stdio";
 
-  if (!hydrated) {
+  if (!authReady || !hydrated) {
     return (
       <div className="min-h-[100dvh] bg-zinc-50 px-4 py-8 dark:bg-zinc-950">
-        <p className="text-sm text-zinc-500">불러오는 중…</p>
+        <p className="text-sm text-zinc-500">Supabase에 연결하는 중…</p>
       </div>
     );
   }
 
   return (
     <div className="min-h-[100dvh] bg-zinc-50 font-sans text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+      {authWarning ? (
+        <div
+          className="border-b border-amber-300/90 bg-amber-50 px-4 py-2.5 text-xs leading-relaxed text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100"
+          role="status"
+        >
+          {authWarning}
+        </div>
+      ) : null}
       <header className="border-b border-zinc-200 bg-white px-4 py-4 dark:border-zinc-800 dark:bg-zinc-900">
         <div className="mx-auto flex max-w-4xl flex-wrap items-start justify-between gap-3">
           <div>
             <h1 className="text-lg font-semibold tracking-tight">MCP 서버</h1>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              서버 목록은 브라우저(localStorage)에 저장됩니다. 연결은 API Route(Node)에서 MCP SDK로 처리합니다.
+              서버 목록은{" "}
+              {storageMode === "supabase" ? "Supabase에 저장됩니다" : "이 브라우저(localStorage)에 저장됩니다"}. 연결은
+              API Route(Node)에서 MCP SDK로 처리합니다.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">

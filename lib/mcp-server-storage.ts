@@ -1,4 +1,4 @@
-/** 브라우저 localStorage 기반 MCP 서버 목록 (UI·설정용, 연결 로직 없음) */
+/** MCP 서버 목록 타입·파서 (저장소는 Supabase — 레거시 localStorage는 마이그레이션용만) */
 
 import { createId } from "@/lib/chat-storage";
 
@@ -28,7 +28,13 @@ export type McpServerStore = {
   servers: McpServer[];
 };
 
-const STORAGE_KEY = "clienttest-mcp-servers-v1";
+export const MCP_SERVER_LEGACY_STORAGE_KEY = "clienttest-mcp-servers-v1";
+const STORAGE_KEY = MCP_SERVER_LEGACY_STORAGE_KEY;
+
+export function hasLegacyMcpServerLocalStorageKey(): boolean {
+  if (typeof window === "undefined") return false;
+  return localStorage.getItem(STORAGE_KEY) != null;
+}
 
 export function createInitialMcpServerStore(): McpServerStore {
   return { version: 1, servers: [] };
@@ -103,8 +109,8 @@ export function parseMcpServer(raw: unknown): McpServer | null {
   return null;
 }
 
-/** 마운트 시 한 번: 파싱 실패 시 초기 스토어 */
-export function loadMcpServerStore(): McpServerStore {
+/** 레거시 localStorage에서만 읽기 (Supabase 마이그레이션 시 1회 사용) */
+export function loadMcpServerStoreFromLocalStorage(): McpServerStore {
   if (typeof window === "undefined") return createInitialMcpServerStore();
 
   try {
@@ -125,11 +131,22 @@ export function loadMcpServerStore(): McpServerStore {
   }
 }
 
-export function saveMcpServerStore(store: McpServerStore): void {
+/** 레거시 동기 저장(디버그·호환용). 일반 경로는 Supabase 사용 */
+export function saveMcpServerStoreToLocalStorage(store: McpServerStore): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
   } catch {
     // 용량 등
+  }
+}
+
+/** Supabase 전환 후 localStorage MCP 키 제거 */
+export function clearMcpServerLocalStorage(): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    /* 무시 */
   }
 }
 
