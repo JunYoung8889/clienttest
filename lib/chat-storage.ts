@@ -1,4 +1,4 @@
-/** 브라우저 localStorage 기반 멀티 세션 채팅 상태 */
+/** 멀티 세션 채팅 상태 타입 및 순수 갱신 함수 (저장소는 Supabase — 레거시 localStorage는 마이그레이션용만) */
 
 /** MCP 도구 호출 한 건(채팅 카드용) */
 export type McpToolCallRecord = {
@@ -34,9 +34,20 @@ export type ChatStore = {
   sessions: ChatSession[];
 };
 
-const STORAGE_V3 = "clienttest-chats-v3";
+export const CHAT_LEGACY_STORAGE_V3_KEY = "clienttest-chats-v3";
+const STORAGE_V3 = CHAT_LEGACY_STORAGE_V3_KEY;
 const STORAGE_V2 = "clienttest-chats-v2";
 const LEGACY_V1 = "clienttest-chat-v1";
+
+/** Supabase 마이그레이션 여부 판별용 — v1/v2/v3 중 하나라도 있으면 true */
+export function hasLegacyChatLocalStorageKeys(): boolean {
+  if (typeof window === "undefined") return false;
+  return (
+    localStorage.getItem(STORAGE_V3) != null ||
+    localStorage.getItem(STORAGE_V2) != null ||
+    localStorage.getItem(LEGACY_V1) != null
+  );
+}
 
 export function createId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -103,8 +114,8 @@ function migrateV2ToV3(parsed: { activeId: string; sessions: ChatSession[] }): C
   };
 }
 
-/** 마운트 시 한 번: v3 → v2 → v1 */
-export function loadChatStore(): ChatStore {
+/** 레거시 localStorage에서만 읽기 (Supabase 마이그레이션 시 1회 사용) — v3 → v2 → v1 */
+export function loadChatStoreFromLocalStorage(): ChatStore {
   if (typeof window === "undefined") return createInitialStore();
 
   try {
@@ -160,11 +171,24 @@ export function loadChatStore(): ChatStore {
   return createInitialStore();
 }
 
-export function saveChatStore(store: ChatStore): void {
+/** 레거시 동기 저장(디버그·호환용). 일반 경로는 Supabase 사용 */
+export function saveChatStoreToLocalStorage(store: ChatStore): void {
   try {
     localStorage.setItem(STORAGE_V3, JSON.stringify(store));
   } catch {
     // 용량 등
+  }
+}
+
+/** Supabase 전환 후 localStorage 채팅 키 제거 */
+export function clearChatLocalStorage(): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.removeItem(STORAGE_V3);
+    localStorage.removeItem(STORAGE_V2);
+    localStorage.removeItem(LEGACY_V1);
+  } catch {
+    /* 무시 */
   }
 }
 
